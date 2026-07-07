@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
+import BonLogo from "./shared/ui/Logo";
+import { AuthFlow, authService } from "./features/auth";
 
 // ── Ciudades disponibles ──────────────────────────────────────────────────
 const CITIES = [
@@ -707,701 +709,9 @@ function MapView({restaurants, city, activeDay, favs=[], toggleFav=()=>{}}) {
 
 
 
-// ── User Panel ───────────────────────────────────────────────────────────────
-// ── Logo reutilizable ─────────────────────────────────────────────────────
-function BonLogo({size=40, textSize=22, textColor="#1A1A2E", showText=true}) {
-  return (
-    <div style={{display:"flex",alignItems:"center",gap:8}}>
-      <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" style={{width:size,height:size,flexShrink:0}}>
-        <defs>
-          <linearGradient id="bGradL" x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0%" stopColor="#B8892A"/>
-            <stop offset="100%" stopColor="#F2D45C"/>
-          </linearGradient>
-          <filter id="gsL">
-            <feDropShadow dx="0" dy="2" stdDeviation="2" floodColor="#7A5500" floodOpacity="0.28"/>
-          </filter>
-        </defs>
-        <circle cx="20" cy="20" r="18" fill="url(#bGradL)" filter="url(#gsL)"/>
-        <line x1="9"  y1="5" x2="9"  y2="10" stroke="white" strokeWidth="2" strokeLinecap="round"/>
-        <line x1="13" y1="5" x2="13" y2="10" stroke="white" strokeWidth="2" strokeLinecap="round"/>
-        <line x1="17" y1="5" x2="17" y2="10" stroke="white" strokeWidth="2" strokeLinecap="round"/>
-        <path d="M9 10 Q9 13 13 13" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
-        <path d="M17 10 Q17 13 13 13" stroke="white" strokeWidth="2" strokeLinecap="round" fill="none"/>
-        <line x1="13" y1="13" x2="13" y2="35" stroke="white" strokeWidth="2.8" strokeLinecap="round"/>
-        <path d="M13 13 L24 13 Q29 13 29 19 Q29 25 13 25" stroke="white" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" fill="none"/>
-        <path d="M13 25 L25 25 Q31 25 31 30 Q31 35 13 35" stroke="white" strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" fill="none"/>
-      </svg>
-      {showText && <span style={{fontWeight:900,fontSize:textSize,color:textColor,letterSpacing:-.5}}>Bon<span style={{color:"#C9A84C"}}>oro</span></span>}
-    </div>
-  );
-}
-
-function loadUser() { try { const r=localStorage.getItem("bonoro-user"); return Promise.resolve(r?JSON.parse(r):null); } catch { return Promise.resolve(null); } }
-function saveUser(u) { try { localStorage.setItem("bonoro-user",JSON.stringify(u)); } catch {} return Promise.resolve(); }
-function deleteUser() { try { localStorage.removeItem("bonoro-user"); } catch {} }
 function loadFavs() { try { const r=localStorage.getItem("pe-favs"); return r?JSON.parse(r):[]; } catch { return []; } }
 function saveFavs(ids) { try { localStorage.setItem("pe-favs",JSON.stringify(ids)); } catch {} }
 
-// Genera código de 6 dígitos simulado
-function genCode() { return String(Math.floor(100000+Math.random()*900000)); }
-
-function UserPanel({onClose, currentCityId, onLogin, forceOpen, onOpenDash, onLogout}) {
-  const [step, setStep] = useState("loading");
-  const [user, setUser] = useState(null);
-  const [accountType, setAccountType] = useState(null); // "user" | "restaurant"
-  const [verifyMethod, setVerifyMethod] = useState(null); // "sms" | "email"
-  const [code, setCode] = useState(""); // código generado
-  const [codeInput, setCodeInput] = useState(""); // lo que escribe el usuario
-  const [resendTimer, setResendTimer] = useState(0);
-  const [f, setF] = useState({
-    name:"", lastName:"", lastName2:"",
-    dob:"", gender:"", phone:"", email:"", countryCode:"+52", cityId:"",
-    residenceCountry:"México", residenceCity:""
-  });
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState("");
-  const sf = (k,v) => setF(x=>({...x,[k]:v}));
-
-  useEffect(()=>{
-    loadUser().then(u=>{ setUser(u); setStep(u ? "profile" : "welcome"); });
-  },[]);
-
-  // Countdown reenvío
-  useEffect(()=>{
-    if(resendTimer<=0) return;
-    const t = setTimeout(()=>setResendTimer(r=>r-1), 1000);
-    return ()=>clearTimeout(t);
-  },[resendTimer]);
-
-  const sendCode = (method) => {
-    const generated = genCode();
-    setCode(generated);
-    setVerifyMethod(method);
-    setResendTimer(30);
-    setCodeInput("");
-    setErr("");
-    // En producción aquí iría el API de SMS/correo
-    // Para demo mostramos el código en consola y en UI
-    console.log("🔐 Código Bonoro:", generated);
-    setStep("verify");
-  };
-
-  const confirmCode = async () => {
-    if(codeInput !== code) { setErr("Código incorrecto, inténtalo de nuevo"); return; }
-    setSaving(true);
-    if(step === "verify" && !user) {
-      // Registro nuevo
-      const newUser = { ...f, id: Date.now(), accountType, createdAt: new Date().toISOString() };
-      await saveUser(newUser);
-      setUser(newUser);
-      setSaving(false);
-      setStep("location");
-      if(onLogin) onLogin(newUser);
-    } else {
-      // Login existente
-      setSaving(false);
-      setStep("location");
-      if(onLogin) onLogin(user);
-    }
-  };
-
-  const requestLocation = (onResult) => {
-    if(!navigator.geolocation){ onResult(null); return; }
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        const { latitude: lat, longitude: lng } = pos.coords;
-        // Busca la ciudad más cercana
-        let closest = null, minDist = Infinity;
-        CITIES.forEach(c => {
-          const cLat = (c.mapBounds.minLat + c.mapBounds.maxLat)/2;
-          const cLng = (c.mapBounds.minLng + c.mapBounds.maxLng)/2;
-          const dist = Math.sqrt((lat-cLat)**2 + (lng-cLng)**2);
-          if(dist < minDist){ minDist=dist; closest=c; }
-        });
-        onResult(closest);
-      },
-      () => onResult(null),
-      { timeout: 8000 }
-    );
-  };
-
-  const logout = async () => {
-    deleteUser();
-    setUser(null); setAccountType(null); setErr("");
-    setStep("welcome");
-    if(onLogout) onLogout();
-  };
-
-  const Err = () => err ? (
-    <div style={{background:"#FFF0EB",border:"1.5px solid #FFB899",borderRadius:12,padding:"10px 14px",fontSize:12,color:"#C0392B",fontWeight:700,marginBottom:12}}>
-      ⚠️ {err}
-    </div>
-  ) : null;
-
-  const Label = ({text}) => (
-    <div style={{fontSize:11,color:"#999",fontWeight:800,letterSpacing:.6,marginBottom:7}}>{text}</div>
-  );
-
-  const W = (children) => forceOpen ? <>{children}</> : (
-    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.5)",zIndex:300,display:"flex",alignItems:"flex-end",justifyContent:"center"}}
-      onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
-      <div style={{background:"#fff",borderRadius:"24px 24px 0 0",width:"100%",maxWidth:430,maxHeight:"92vh",overflowY:"auto",padding:"24px 24px 40px"}}>
-        <div style={{width:40,height:4,borderRadius:2,background:"#E0E0E0",margin:"0 auto 20px"}}/>
-        {children}
-      </div>
-    </div>
-  );
-
-  // ── LOADING ──────────────────────────────────────────────────────────────
-  if(step==="loading") return W(
-    <div style={{textAlign:"center",padding:"40px 0"}}>
-      <div style={{fontSize:40,animation:"pulse 1s infinite"}}>🏷️</div>
-    </div>
-  );
-
-  // ── BIENVENIDA ────────────────────────────────────────────────────────────
-  if(step==="welcome") return W(
-    <div style={{animation:"fadeIn .4s ease"}}>
-      <div style={{textAlign:"center",marginBottom:28}}>
-        <div style={{fontWeight:900,fontSize:26,color:"#1A1A2E",marginBottom:6}}>¡Bienvenido! 👋</div>
-        <div style={{fontSize:14,color:"#888",lineHeight:1.6}}>Elige cómo quieres unirte a Bonoro</div>
-      </div>
-
-      {/* Tipo de cuenta */}
-      <div style={{display:"flex",flexDirection:"column",gap:12,marginBottom:24}}>
-        <button onClick={()=>{setAccountType("user");setStep("register");setErr("");}}
-          style={{background:"#fff",border:"2px solid #E8E8E8",borderRadius:20,padding:"20px",cursor:"pointer",textAlign:"left",display:"flex",alignItems:"center",gap:16,transition:"all .15s"}}>
-          <div style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flexShrink:0,gap:1}}>
-                    <div style={{fontSize:26,lineHeight:1}}>👶🏻🧒🏽</div>
-                    <div style={{fontSize:26,lineHeight:1}}>👩🏼👴🏼</div>
-                  </div>
-          <div>
-            <div style={{fontWeight:900,fontSize:16,color:"#1A1A2E",marginBottom:3}}>Usuario</div>
-            <div style={{fontSize:12,color:"#888",lineHeight:1.4}}>Descubre las mejores promociones de lugares cerca de ti</div>
-          </div>
-          <span style={{marginLeft:"auto",fontSize:20,color:"#CCC"}}>›</span>
-        </button>
-
-        <button onClick={()=>{ if(onOpenDash) onOpenDash(); else alert("Próximamente"); }}
-          style={{background:"#FFF8F0",border:"2px solid #FFD9C0",borderRadius:20,padding:"20px",cursor:"pointer",textAlign:"left",display:"flex",alignItems:"center",gap:16}}>
-          <div style={{display:"flex",alignItems:"center",justifyContent:"center",fontSize:46,flexShrink:0}}>🍽️</div>
-          <div>
-            <div style={{fontWeight:900,fontSize:16,color:"#1A1A2E",marginBottom:3}}>Negocio</div>
-            <div style={{fontSize:12,color:"#888",lineHeight:1.4}}>Publica tus promociones y atrae más clientes a tu negocio</div>
-          </div>
-          <span style={{marginLeft:"auto",fontSize:20,color:"#FF6B35",flexShrink:0}}>›</span>
-        </button>
-      </div>
-
-      <div style={{textAlign:"center"}}>
-        <button onClick={()=>{setErr("");setStep("loginContact");}}
-          style={{background:"none",border:"none",cursor:"pointer",color:"#FF6B35",fontWeight:800,fontSize:14,fontFamily:"inherit"}}>
-          Ya tengo cuenta → Iniciar sesión
-        </button>
-      </div>
-    </div>
-  );
-
-  // ── REGISTRO: DATOS PERSONALES ────────────────────────────────────────────
-  if(step==="register") return W(<>
-    <button onClick={()=>setStep("welcome")} style={bB}>← Volver</button>
-    <div style={{marginBottom:20}}>
-      <div style={{fontWeight:900,fontSize:22,color:"#1A1A2E",marginBottom:4}}>Crear cuenta</div>
-      <div style={{fontSize:13,color:"#888"}}>Solo toma un momento, sin contraseñas 🎉</div>
-    </div>
-    <Err/>
-    <div style={{display:"flex",flexDirection:"column",gap:14}}>
-
-      {/* Nombre */}
-      <div>
-        <Label text="NOMBRE *"/>
-        <input value={f.name} onChange={e=>sf("name",e.target.value)} placeholder="" style={iS}/>
-      </div>
-
-      {/* Apellidos */}
-      <div>
-        <Label text="APELLIDOS *"/>
-        <input value={f.lastName} onChange={e=>sf("lastName",e.target.value)} placeholder="" style={iS}/>
-      </div>
-
-      {/* Fecha de nacimiento */}
-      <div>
-        <Label text="FECHA DE NACIMIENTO *"/>
-        {/* Máscara DD/MM/AAAA: siempre muestra el template completo */}
-        <div style={{position:"relative"}}>
-          <input
-            value={f.dob}
-            onKeyDown={e=>{
-              const MASK = "DD/MM/AAAA";
-              const digits = f.dob.replace(/\D/g,"");
-              if(e.key==="Backspace"){
-                e.preventDefault();
-                const nd = digits.slice(0,-1);
-                let v = "";
-                let di = 0;
-                for(let i=0;i<MASK.length;i++){
-                  if(MASK[i]==="/") { if(di>0||nd.length>0&&i<6) { /* add slash only if there are digits before */ } }
-                  if(di < nd.length){ v += nd[di++]; if(MASK[i+1]==="/"&&di<nd.length) v+="/"; }
-                  else break;
-                }
-                // rebuild properly
-                let r = nd;
-                let out = "";
-                if(r.length>=1) out = r.slice(0,2);
-                if(r.length>=3) out = r.slice(0,2)+"/"+r.slice(2,4);
-                if(r.length>=5) out = r.slice(0,2)+"/"+r.slice(2,4)+"/"+r.slice(4,8);
-                if(r.length<=2) out = r;
-                sf("dob", out);
-                return;
-              }
-              if(e.key.length===1 && /\d/.test(e.key)){
-                e.preventDefault();
-                if(digits.length>=8) return;
-                const nd = digits + e.key;
-                let out = nd.slice(0,2);
-                if(nd.length>=3) out = nd.slice(0,2)+"/"+nd.slice(2,4);
-                if(nd.length>=5) out = nd.slice(0,2)+"/"+nd.slice(2,4)+"/"+nd.slice(4,8);
-                sf("dob", out);
-              }
-            }}
-            onChange={()=>{}}
-            readOnly={false}
-            inputMode="numeric"
-            style={{...iS, caretColor:"#FF6B35", color:"transparent", position:"relative", zIndex:2, background:"transparent"}}
-          />
-          {/* Overlay visual con máscara */}
-          <div style={{
-            position:"absolute", inset:0,
-            padding:"13px 16px", fontSize:14, fontWeight:600,
-            borderRadius:14, pointerEvents:"none", zIndex:1,
-            display:"flex", alignItems:"center", letterSpacing:.5
-          }}>
-            {(()=>{
-              const MASK = "DD/MM/AAAA";
-              const val  = f.dob;
-              let vi = 0;
-              return MASK.split("").map((ch, i) => {
-                if(ch==="/"){
-                  return <span key={i} style={{color:"#999"}}>/</span>;
-                }
-                if(vi < val.replace(/\//g,"").length){
-                  const digit = val.replace(/\//g,"")[vi++];
-                  return <span key={i} style={{color:"#1A1A2E"}}>{digit}</span>;
-                }
-                return <span key={i} style={{color:"#CCCCCC"}}>{ch}</span>;
-              });
-            })()}
-          </div>
-        </div>
-      </div>
-
-      {/* Género */}
-      <div>
-        <Label text="GÉNERO"/>
-        <div style={{display:"flex",gap:8}}>
-          {[
-            {v:"Hombre", i:"👨🏻"},
-            {v:"Mujer",  i:"👩🏻"},
-            {v:"Otro",   i:""},
-          ].map(g=>(
-            <button key={g.v} onClick={()=>sf("gender",g.v)} style={{
-              flex:1,padding:"10px 4px",borderRadius:14,
-              border:`2px solid ${f.gender===g.v?"#FF6B35":"#E8E8E8"}`,
-              background:f.gender===g.v?"#FFF0EB":"#fff",
-              fontSize:12,fontWeight:700,color:f.gender===g.v?"#FF6B35":"#555",cursor:"pointer"
-            }}>{g.i && <span style={{fontSize:20,display:"block",marginBottom:2}}>{g.i}</span>}{g.v}</button>
-          ))}
-        </div>
-      </div>
-
-      <div style={{height:1,background:"#F0F0F0",margin:"4px 0"}}/>
-
-      {/* Teléfono */}
-      <div>
-        <Label text="TELÉFONO *"/>
-        <div style={{display:"flex",gap:8}}>
-          {/* Selector de lada */}
-          <select
-            value={f.countryCode||"+52"}
-            onChange={e=>sf("countryCode",e.target.value)}
-            style={{...iS,width:"auto",flexShrink:0,paddingRight:8,cursor:"pointer",fontWeight:700}}
-          >
-            {[
-              {flag:"🇲🇽",name:"México",code:"+52"},
-              {flag:"🇺🇸",name:"EE.UU.",code:"+1"},
-              {flag:"🇨🇦",name:"Canadá",code:"+1 CA"},
-              {flag:"🇪🇸",name:"España",code:"+34"},
-              {flag:"──",name:"──────────",code:"──"},
-              {flag:"🇦🇫",name:"Afganistán",code:"+93"},
-              {flag:"🇦🇱",name:"Albania",code:"+355"},
-              {flag:"🇩🇿",name:"Argelia",code:"+213"},
-              {flag:"🇦🇩",name:"Andorra",code:"+376"},
-              {flag:"🇦🇴",name:"Angola",code:"+244"},
-              {flag:"🇦🇷",name:"Argentina",code:"+54"},
-              {flag:"🇦🇲",name:"Armenia",code:"+374"},
-              {flag:"🇦🇺",name:"Australia",code:"+61"},
-              {flag:"🇦🇹",name:"Austria",code:"+43"},
-              {flag:"🇦🇿",name:"Azerbaiyán",code:"+994"},
-              {flag:"🇧🇸",name:"Bahamas",code:"+1242"},
-              {flag:"🇧🇭",name:"Baréin",code:"+973"},
-              {flag:"🇧🇩",name:"Bangladés",code:"+880"},
-              {flag:"🇧🇪",name:"Bélgica",code:"+32"},
-              {flag:"🇧🇿",name:"Belice",code:"+501"},
-              {flag:"🇧🇯",name:"Benín",code:"+229"},
-              {flag:"🇧🇴",name:"Bolivia",code:"+591"},
-              {flag:"🇧🇦",name:"Bosnia",code:"+387"},
-              {flag:"🇧🇷",name:"Brasil",code:"+55"},
-              {flag:"🇧🇳",name:"Brunéi",code:"+673"},
-              {flag:"🇧🇬",name:"Bulgaria",code:"+359"},
-              {flag:"🇧🇫",name:"Burkina Faso",code:"+226"},
-              {flag:"🇨🇲",name:"Camerún",code:"+237"},
-              {flag:"🇨🇻",name:"Cabo Verde",code:"+238"},
-              {flag:"🇨🇱",name:"Chile",code:"+56"},
-              {flag:"🇨🇳",name:"China",code:"+86"},
-              {flag:"🇨🇴",name:"Colombia",code:"+57"},
-              {flag:"🇨🇷",name:"Costa Rica",code:"+506"},
-              {flag:"🇨🇺",name:"Cuba",code:"+53"},
-              {flag:"🇩🇰",name:"Dinamarca",code:"+45"},
-              {flag:"🇩🇴",name:"Rep. Dominicana",code:"+1809"},
-              {flag:"🇪🇨",name:"Ecuador",code:"+593"},
-              {flag:"🇪🇬",name:"Egipto",code:"+20"},
-              {flag:"🇸🇻",name:"El Salvador",code:"+503"},
-              {flag:"🇦🇪",name:"Emiratos Árabes",code:"+971"},
-              {flag:"🇪🇷",name:"Eritrea",code:"+291"},
-              {flag:"🇸🇰",name:"Eslovaquia",code:"+421"},
-              {flag:"🇸🇮",name:"Eslovenia",code:"+386"},
-              {flag:"🇪🇹",name:"Etiopía",code:"+251"},
-              {flag:"🇵🇭",name:"Filipinas",code:"+63"},
-              {flag:"🇫🇮",name:"Finlandia",code:"+358"},
-              {flag:"🇫🇷",name:"Francia",code:"+33"},
-              {flag:"🇬🇦",name:"Gabón",code:"+241"},
-              {flag:"🇬🇭",name:"Ghana",code:"+233"},
-              {flag:"🇬🇷",name:"Grecia",code:"+30"},
-              {flag:"🇬🇹",name:"Guatemala",code:"+502"},
-              {flag:"🇬🇳",name:"Guinea",code:"+224"},
-              {flag:"🇭🇹",name:"Haití",code:"+509"},
-              {flag:"🇭🇳",name:"Honduras",code:"+504"},
-              {flag:"🇭🇰",name:"Hong Kong",code:"+852"},
-              {flag:"🇭🇺",name:"Hungría",code:"+36"},
-              {flag:"🇮🇳",name:"India",code:"+91"},
-              {flag:"🇮🇩",name:"Indonesia",code:"+62"},
-              {flag:"🇮🇶",name:"Irak",code:"+964"},
-              {flag:"🇮🇷",name:"Irán",code:"+98"},
-              {flag:"🇮🇪",name:"Irlanda",code:"+353"},
-              {flag:"🇮🇱",name:"Israel",code:"+972"},
-              {flag:"🇮🇹",name:"Italia",code:"+39"},
-              {flag:"🇯🇲",name:"Jamaica",code:"+1876"},
-              {flag:"🇯🇵",name:"Japón",code:"+81"},
-              {flag:"🇯🇴",name:"Jordania",code:"+962"},
-              {flag:"🇰🇿",name:"Kazajistán",code:"+7"},
-              {flag:"🇰🇪",name:"Kenia",code:"+254"},
-              {flag:"🇰🇼",name:"Kuwait",code:"+965"},
-              {flag:"🇱🇧",name:"Líbano",code:"+961"},
-              {flag:"🇱🇾",name:"Libia",code:"+218"},
-              {flag:"🇲🇾",name:"Malasia",code:"+60"},
-              {flag:"🇲🇱",name:"Mali",code:"+223"},
-              {flag:"🇲🇦",name:"Marruecos",code:"+212"},
-              {flag:"🇳🇮",name:"Nicaragua",code:"+505"},
-              {flag:"🇳🇬",name:"Nigeria",code:"+234"},
-              {flag:"🇳🇴",name:"Noruega",code:"+47"},
-              {flag:"🇳🇿",name:"Nueva Zelanda",code:"+64"},
-              {flag:"🇳🇱",name:"Países Bajos",code:"+31"},
-              {flag:"🇵🇰",name:"Pakistán",code:"+92"},
-              {flag:"🇵🇦",name:"Panamá",code:"+507"},
-              {flag:"🇵🇾",name:"Paraguay",code:"+595"},
-              {flag:"🇵🇪",name:"Perú",code:"+51"},
-              {flag:"🇵🇱",name:"Polonia",code:"+48"},
-              {flag:"🇵🇹",name:"Portugal",code:"+351"},
-              {flag:"🇵🇷",name:"Puerto Rico",code:"+1787"},
-              {flag:"🇬🇧",name:"Reino Unido",code:"+44"},
-              {flag:"🇨🇿",name:"Rep. Checa",code:"+420"},
-              {flag:"🇷🇴",name:"Rumanía",code:"+40"},
-              {flag:"🇷🇺",name:"Rusia",code:"+7"},
-              {flag:"🇸🇦",name:"Arabia Saudita",code:"+966"},
-              {flag:"🇸🇳",name:"Senegal",code:"+221"},
-              {flag:"🇷🇸",name:"Serbia",code:"+381"},
-              {flag:"🇸🇬",name:"Singapur",code:"+65"},
-              {flag:"🇸🇾",name:"Siria",code:"+963"},
-              {flag:"🇸🇴",name:"Somalia",code:"+252"},
-              {flag:"🇱🇰",name:"Sri Lanka",code:"+94"},
-              {flag:"🇸🇩",name:"Sudán",code:"+249"},
-              {flag:"🇸🇪",name:"Suecia",code:"+46"},
-              {flag:"🇨🇭",name:"Suiza",code:"+41"},
-              {flag:"🇹🇭",name:"Tailandia",code:"+66"},
-              {flag:"🇹🇿",name:"Tanzania",code:"+255"},
-              {flag:"🇹🇳",name:"Túnez",code:"+216"},
-              {flag:"🇹🇷",name:"Turquía",code:"+90"},
-              {flag:"🇺🇦",name:"Ucrania",code:"+380"},
-              {flag:"🇺🇾",name:"Uruguay",code:"+598"},
-              {flag:"🇻🇪",name:"Venezuela",code:"+58"},
-              {flag:"🇻🇳",name:"Vietnam",code:"+84"},
-              {flag:"🇾🇪",name:"Yemen",code:"+967"},
-              {flag:"🇿🇦",name:"Sudáfrica",code:"+27"},
-              {flag:"🇿🇲",name:"Zambia",code:"+260"},
-              {flag:"🇿🇼",name:"Zimbabue",code:"+263"},
-            ].map(c=>(
-              c.code==="──"
-                ? <option key="sep" disabled>──────────</option>
-                : <option key={c.code+c.name} value={c.code}>{c.flag} {c.code} {c.name}</option>
-            ))}
-          </select>
-          <input value={f.phone} onChange={e=>sf("phone",e.target.value)} placeholder="" style={{...iS,flex:1}} type="tel" inputMode="numeric"/>
-        </div>
-      </div>
-
-      {/* Correo */}
-      <div>
-        <Label text="CORREO ELECTRÓNICO *"/>
-        <input value={f.email} onChange={e=>sf("email",e.target.value)} placeholder="" style={iS} type="email"/>
-      </div>
-
-      <button onClick={()=>{
-        if(!f.name||!f.lastName||!f.dob||!f.phone||!f.email){setErr("Completa los campos obligatorios");return;}
-        setErr(""); setStep("chooseVerify");
-      }} style={bP}>Continuar →</button>
-
-      <p style={{fontSize:11,color:"#AAA",textAlign:"center",margin:0,lineHeight:1.6}}>
-        Al registrarte aceptas nuestros Términos de Uso y Política de Privacidad.
-      </p>
-    </div>
-  </>);
-
-  // ── ELEGIR MÉTODO DE VERIFICACIÓN ─────────────────────────────────────────
-  if(step==="chooseVerify") return W(<>
-    <button onClick={()=>setStep("register")} style={bB}>← Volver</button>
-    <div style={{textAlign:"center",marginBottom:28}}>
-      <div style={{fontSize:40,marginBottom:12}}>🔐</div>
-      <div style={{fontWeight:900,fontSize:20,color:"#1A1A2E",marginBottom:6}}>Verificación en 2 pasos</div>
-      <div style={{fontSize:13,color:"#888",lineHeight:1.5}}>Te enviaremos un código de 6 dígitos para confirmar tu identidad</div>
-    </div>
-    <div style={{display:"flex",flexDirection:"column",gap:12}}>
-      <button onClick={()=>sendCode("sms")} style={{
-        background:"#fff",border:"2px solid #E8E8E8",borderRadius:18,padding:"18px 20px",
-        cursor:"pointer",display:"flex",alignItems:"center",gap:14,textAlign:"left"
-      }}>
-        <div style={{width:44,height:44,borderRadius:12,background:"#E8F5E9",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>📱</div>
-        <div>
-          <div style={{fontWeight:800,fontSize:14,color:"#1A1A2E"}}>Mensaje SMS</div>
-          <div style={{fontSize:12,color:"#888",marginTop:2}}>{f.phone||"Tu teléfono"}</div>
-        </div>
-        <span style={{marginLeft:"auto",fontSize:18,color:"#CCC"}}>›</span>
-      </button>
-      <button onClick={()=>sendCode("email")} style={{
-        background:"#fff",border:"2px solid #E8E8E8",borderRadius:18,padding:"18px 20px",
-        cursor:"pointer",display:"flex",alignItems:"center",gap:14,textAlign:"left"
-      }}>
-        <div style={{width:44,height:44,borderRadius:12,background:"#E3F2FD",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0}}>📧</div>
-        <div>
-          <div style={{fontWeight:800,fontSize:14,color:"#1A1A2E"}}>Correo electrónico</div>
-          <div style={{fontSize:12,color:"#888",marginTop:2}}>{f.email||"Tu correo"}</div>
-        </div>
-        <span style={{marginLeft:"auto",fontSize:18,color:"#CCC"}}>›</span>
-      </button>
-    </div>
-  </>);
-
-  // ── INGRESAR CÓDIGO ───────────────────────────────────────────────────────
-  if(step==="verify") return W(<>
-    <button onClick={()=>setStep(user?"loginContact":"chooseVerify")} style={bB}>← Volver</button>
-    <div style={{textAlign:"center",marginBottom:24}}>
-      <div style={{fontSize:40,marginBottom:10}}>{verifyMethod==="sms"?"📱":"📧"}</div>
-      <div style={{fontWeight:900,fontSize:20,color:"#1A1A2E",marginBottom:6}}>Ingresa el código</div>
-      <div style={{fontSize:13,color:"#888",lineHeight:1.5}}>
-        Enviamos un código de 6 dígitos a<br/>
-        <strong style={{color:"#1A1A2E"}}>{verifyMethod==="sms"?f.phone||user?.phone:f.email||user?.email}</strong>
-      </div>
-      {/* Demo: muestra el código generado */}
-      <div style={{background:"#F0F9FF",borderRadius:12,padding:"8px 16px",marginTop:12,display:"inline-block"}}>
-        <span style={{fontSize:11,color:"#0C5460",fontWeight:700}}>Demo — tu código: </span>
-        <span style={{fontSize:14,fontWeight:900,color:"#0C5460",letterSpacing:2}}>{code}</span>
-      </div>
-    </div>
-    <Err/>
-
-    {/* Input de 6 dígitos — cada cuadrito es un input */}
-    <div style={{display:"flex",gap:8,justifyContent:"center",marginBottom:20}}>
-      {[0,1,2,3,4,5].map(i=>(
-        <input
-          key={i}
-          id={`otp-${i}`}
-          autoFocus={i===0}
-          value={codeInput[i]||""}
-          inputMode="numeric"
-          maxLength={1}
-          onChange={e=>{
-            const digit = e.target.value.replace(/\D/g,"").slice(-1);
-            const arr = codeInput.split("");
-            arr[i] = digit;
-            const next = arr.join("").slice(0,6);
-            setCodeInput(next); setErr("");
-            if(digit && i<5) document.getElementById(`otp-${i+1}`)?.focus();
-          }}
-          onKeyDown={e=>{
-            if(e.key==="Backspace"&&!codeInput[i]&&i>0){
-              const arr = codeInput.split("");
-              arr[i-1]="";
-              setCodeInput(arr.join("")); setErr("");
-              document.getElementById(`otp-${i-1}`)?.focus();
-            }
-          }}
-          onFocus={e=>e.target.select()}
-          style={{
-            width:44,height:54,borderRadius:12,
-            border:`2px solid ${codeInput.length===i?"#FF6B35":codeInput[i]?"#C9A84C":"#E8E8E8"}`,
-            textAlign:"center",fontSize:22,fontWeight:900,color:"#1A1A2E",
-            background:codeInput[i]?"#FFFBF0":"#F8F9FA",
-            outline:"none",transition:"border-color .15s",fontFamily:"inherit",cursor:"pointer"
-          }}
-        />
-      ))}
-    </div>
-
-    <button onClick={confirmCode} disabled={codeInput.length<6||saving}
-      style={{...bP,marginTop:12,opacity:codeInput.length<6?.5:1}}>
-      {saving?"Verificando…":"Confirmar código ✓"}
-    </button>
-
-    <div style={{textAlign:"center",marginTop:14}}>
-      {resendTimer>0
-        ? <span style={{fontSize:12,color:"#AAA",fontWeight:700}}>Reenviar en {resendTimer}s</span>
-        : <button onClick={()=>sendCode(verifyMethod)} style={{background:"none",border:"none",cursor:"pointer",color:"#FF6B35",fontWeight:800,fontSize:13,fontFamily:"inherit"}}>
-            Reenviar código
-          </button>
-      }
-    </div>
-  </>);
-
-  // ── LOGIN: CONTACTO ───────────────────────────────────────────────────────
-  if(step==="loginContact") return W(<>
-    <button onClick={()=>setStep("welcome")} style={bB}>← Volver</button>
-    <div style={{marginBottom:20}}>
-      <div style={{fontWeight:900,fontSize:22,color:"#1A1A2E",marginBottom:4}}>Iniciar sesión</div>
-      <div style={{fontSize:13,color:"#888"}}>Ingresa tu teléfono o correo para recibir tu código</div>
-    </div>
-    <Err/>
-    <div style={{display:"flex",flexDirection:"column",gap:12}}>
-      <input value={f.phone} onChange={e=>sf("phone",e.target.value)} placeholder="Teléfono o correo" style={iS}/>
-      <button onClick={async()=>{
-        const u = await loadUser();
-        if(!u){ setErr("No encontramos una cuenta con esos datos"); return; }
-        setUser(u);
-        setF(x=>({...x,phone:u.phone,email:u.email}));
-        setStep("chooseVerifyLogin");
-      }} style={bP}>Continuar →</button>
-    </div>
-  </>);
-
-  // ── LOGIN: ELEGIR MÉTODO ──────────────────────────────────────────────────
-  if(step==="chooseVerifyLogin"&&user) return W(<>
-    <button onClick={()=>setStep("loginContact")} style={bB}>← Volver</button>
-    <div style={{textAlign:"center",marginBottom:24}}>
-      <div style={{fontSize:40,marginBottom:10}}>👋</div>
-      <div style={{fontWeight:900,fontSize:20,color:"#1A1A2E",marginBottom:4}}>¡Hola, {user.name}!</div>
-      <div style={{fontSize:13,color:"#888"}}>¿Cómo quieres recibir tu código?</div>
-    </div>
-    <div style={{display:"flex",flexDirection:"column",gap:12}}>
-      {user.phone&&<button onClick={()=>sendCode("sms")} style={{
-        background:"#fff",border:"2px solid #E8E8E8",borderRadius:18,padding:"18px 20px",
-        cursor:"pointer",display:"flex",alignItems:"center",gap:14,textAlign:"left"
-      }}>
-        <div style={{width:44,height:44,borderRadius:12,background:"#E8F5E9",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22}}>📱</div>
-        <div><div style={{fontWeight:800,fontSize:14,color:"#1A1A2E"}}>SMS</div><div style={{fontSize:12,color:"#888"}}>{user.phone}</div></div>
-        <span style={{marginLeft:"auto",fontSize:18,color:"#CCC"}}>›</span>
-      </button>}
-      {user.email&&<button onClick={()=>sendCode("email")} style={{
-        background:"#fff",border:"2px solid #E8E8E8",borderRadius:18,padding:"18px 20px",
-        cursor:"pointer",display:"flex",alignItems:"center",gap:14,textAlign:"left"
-      }}>
-        <div style={{width:44,height:44,borderRadius:12,background:"#E3F2FD",display:"flex",alignItems:"center",justifyContent:"center",fontSize:22}}>📧</div>
-        <div><div style={{fontWeight:800,fontSize:14,color:"#1A1A2E"}}>Correo</div><div style={{fontSize:12,color:"#888"}}>{user.email}</div></div>
-        <span style={{marginLeft:"auto",fontSize:18,color:"#CCC"}}>›</span>
-      </button>}
-    </div>
-  </>);
-
-  // ── UBICACIÓN ─────────────────────────────────────────────────────────────
-  if(step==="location") return W(
-    <div style={{textAlign:"center",padding:"8px 0 8px",animation:"fadeIn .4s ease"}}>
-      <div style={{fontSize:56,marginBottom:16}}>📍</div>
-      <div style={{fontWeight:900,fontSize:22,color:"#1A1A2E",marginBottom:8}}>¿Dónde estás ahora?</div>
-      <div style={{fontSize:13,color:"#888",lineHeight:1.6,marginBottom:28,padding:"0 8px"}}>
-        Comparte tu ubicación para ver los restaurantes con promos más cerca de ti — aunque no estés en tu ciudad habitual.
-      </div>
-      <button onClick={()=>{
-        requestLocation(async(city)=>{
-          const updated = {...user, cityId: city?.id||user.cityId||"mty", lastLocation: city?.id||null};
-          await saveUser(updated);
-          setUser(updated);
-          setStep("ready");
-          if(onLogin) onLogin(updated);
-        });
-        setStep("locating");
-      }} style={bP}>📍 Usar mi ubicación actual</button>
-      <button onClick={async()=>{
-        setStep("ready");
-        if(onLogin) onLogin(user);
-      }} style={{...bS,marginTop:12}}>Ahora no, usar mi ciudad registrada</button>
-    </div>
-  );
-
-  if(step==="locating") return W(
-    <div style={{textAlign:"center",padding:"40px 0"}}>
-      <div style={{fontSize:48,marginBottom:12,animation:"pulse 1s infinite"}}>📡</div>
-      <div style={{fontWeight:800,color:"#1A1A2E",fontSize:16}}>Detectando tu ubicación…</div>
-    </div>
-  );
-
-  // ── LISTO ─────────────────────────────────────────────────────────────────
-  if(step==="ready") return W(
-    <div style={{textAlign:"center",padding:"20px 0",animation:"fadeIn .4s ease"}}>
-      <div style={{fontSize:64,marginBottom:16}}>🎉</div>
-      <div style={{fontWeight:900,fontSize:24,color:"#1A1A2E",marginBottom:8}}>¡Todo listo, {user?.name}!</div>
-      <div style={{fontSize:14,color:"#888",lineHeight:1.6,marginBottom:28}}>
-        Ya puedes ver las mejores promociones de lugares cerca de ti.
-      </div>
-      <button onClick={()=>{ if(onLogin) onLogin(user); onClose(); }} style={bP}>Explorar promos 🔥</button>
-    </div>
-  );
-
-  // ── PERFIL ────────────────────────────────────────────────────────────────
-  if(step==="profile"&&user) return W(<>
-    <div style={{textAlign:"center",marginBottom:24}}>
-      <div style={{
-        width:76,height:76,borderRadius:"50%",
-        background:"linear-gradient(135deg,#F2D45C,#B8892A)",
-        display:"flex",alignItems:"center",justifyContent:"center",
-        fontSize:34,margin:"0 auto 12px",
-        boxShadow:"0 4px 20px rgba(184,137,42,.3)",fontWeight:900,color:"#fff"
-      }}>
-        {user.name[0].toUpperCase()}
-      </div>
-      <div style={{fontWeight:900,fontSize:20,color:"#1A1A2E"}}>{user.name} {user.lastName} {user.lastName2}</div>
-      <div style={{fontSize:12,color:"#888",marginTop:2}}>{user.email}</div>
-    </div>
-
-    <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:24}}>
-      {[
-        {icon:"🎂",label:"Fecha de nacimiento",val:user.dob?(()=>{const[d,m,y]=user.dob.split("/");return new Date(`${y}-${m}-${d}T12:00`).toLocaleDateString("es-MX",{day:"numeric",month:"long",year:"numeric"})})():"—"},
-        {icon:"📱",label:"Teléfono",val:user.phone||"—"},
-        {icon:"⚧️",label:"Género",val:user.gender||"—"},
-      ].map(it=>(
-        <div key={it.label} style={{display:"flex",gap:12,alignItems:"center",background:"#F8F9FA",borderRadius:14,padding:"12px 16px"}}>
-          <span style={{fontSize:20}}>{it.icon}</span>
-          <div>
-            <div style={{fontSize:10,color:"#AAA",fontWeight:800,letterSpacing:.5}}>{it.label.toUpperCase()}</div>
-            <div style={{fontSize:13,color:"#1A1A2E",fontWeight:700,marginTop:1}}>{it.val}</div>
-          </div>
-        </div>
-      ))}
-    </div>
-
-    {!forceOpen&&<button onClick={onClose} style={bP}>Cerrar</button>}
-    <button onClick={logout} style={{...bS,marginTop:10,color:"#E74C3C",borderColor:"#E74C3C"}}>Cerrar sesión</button>
-  </>);
-
-  return null;
-}
 
 function Dashboard({restaurants,onSave,onClose}) {
   const [step,setStep]=useState("login");
@@ -1945,7 +1255,6 @@ export default function App() {
   const [sel,setSel]=useState(null);
   const [dash,setDash]=useState(false);
   const [showUser,setShowUser]=useState(false);
-  const [sessionKey,setSessionKey]=useState(0);
   const [sStep,setSStep]=useState(0);
   const [sQ,setSQ]=useState("");
   const [sCat,setSCat]=useState(null);
@@ -1958,16 +1267,40 @@ export default function App() {
   const [currentUser,setCurrentUser]=useState(null);
   const [authReady,setAuthReady]=useState(false);
 
-  // Carga datos y sesión en paralelo
+  // Carga datos y sesión en paralelo. Sólo reaccionamos a cambios de sesión para
+  // el cierre (profile→null): el ingreso al terminar el alta lo confirma AuthFlow
+  // vía onAuthenticated, para no saltarse los pasos posteriores al registro.
   useEffect(()=>{
-    Promise.all([loadDB(), loadUser()]).then(([db, u])=>{
+    Promise.all([loadDB(), authService.getSession()]).then(([db, u])=>{
       setData(db);
       setCurrentUser(u);
       if(u) setCityId(u.cityId||"mty");
       setAuthReady(true);
       setLoading(false);
     });
+    const unsub = authService.onAuthChange((profile)=>{ if(!profile) setCurrentUser(null); });
+    return unsub;
   },[]);
+
+  // Detecta la ciudad más cercana por GPS (paso de ubicación del alta).
+  const detectCity = () => new Promise((resolve)=>{
+    if(!navigator.geolocation){ resolve(null); return; }
+    navigator.geolocation.getCurrentPosition(
+      (pos)=>{
+        const { latitude:lat, longitude:lng } = pos.coords;
+        let closest=null, min=Infinity;
+        CITIES.forEach(c=>{
+          const cLat=(c.mapBounds.minLat+c.mapBounds.maxLat)/2;
+          const cLng=(c.mapBounds.minLng+c.mapBounds.maxLng)/2;
+          const d=Math.sqrt((lat-cLat)**2+(lng-cLng)**2);
+          if(d<min){ min=d; closest=c; }
+        });
+        resolve(closest?.id||null);
+      },
+      ()=>resolve(null),
+      { timeout:8000 }
+    );
+  });
 
   const city = CITIES.find(c=>c.id===cityId) || CITIES[0];
   const cityData = data.filter(r=>r.city===cityId);
@@ -2037,29 +1370,33 @@ export default function App() {
   const byP = sStep===2 ? fairShuffle(byPRaw, strSeed((sCat||"") + (sPromo||""))) : byPRaw;
 
   if(loading||!authReady) return(
-    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"#3D2E1E",fontFamily:"Nunito,sans-serif"}}>
+    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"linear-gradient(180deg,#FBF5E0,#F7F8FC)",fontFamily:"Nunito,sans-serif"}}>
       <style>{`@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@800;900&display=swap');@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}`}</style>
       <div style={{textAlign:"center"}}>
         <div style={{display:"flex",justifyContent:"center",marginBottom:16,animation:"pulse 1.2s infinite"}}>
-          <BonLogo size={72} textSize={28} textColor="#fff"/>
+          <BonLogo size={72} textSize={28} textColor="#1A1A2E"/>
         </div>
-        <div style={{fontWeight:700,color:"#888",fontSize:13,marginTop:6}}>Cargando…</div>
+        <div style={{fontWeight:700,color:"#B8892A",fontSize:13,marginTop:6}}>Cargando…</div>
       </div>
     </div>
   );
 
-  // Sin sesión → onboarding obligatorio, no se puede cerrar
+  // Sin sesión → onboarding obligatorio, no se puede cerrar.
+  // Layout centrado, con poco café arriba (Comm.md: "quitar cafe de arriba",
+  // "centrar todo", "incorporar todo en medio", "color primario dorado").
   if(!currentUser) return(
-    <div style={{fontFamily:"Nunito,sans-serif",minHeight:"100vh",background:"#3D2E1E",maxWidth:430,margin:"0 auto",display:"flex",flexDirection:"column"}}>
+    <div style={{fontFamily:"Nunito,sans-serif",minHeight:"100vh",background:"linear-gradient(180deg,#FBF5E0,#F7F8FC)",maxWidth:430,margin:"0 auto",display:"flex",flexDirection:"column",justifyContent:"center",padding:"24px 0"}}>
       <style>{`@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');*{box-sizing:border-box}@keyframes fadeIn{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}input{font-family:'Nunito',sans-serif!important}`}</style>
-      <div style={{padding:"48px 32px 32px",textAlign:"center",animation:"fadeIn .5s ease"}}>
-        <div style={{display:"flex",justifyContent:"center",marginBottom:16}}>
-          <BonLogo size={72} textSize={30} textColor="#fff"/>
+      <div style={{textAlign:"center",marginBottom:16,animation:"fadeIn .5s ease"}}>
+        <div style={{display:"flex",justifyContent:"center"}}>
+          <BonLogo size={60} textSize={26} textColor="#1A1A2E"/>
         </div>
-        <div style={{fontWeight:800,fontSize:14,color:"#E8DDD0",marginTop:6}}>Cada salida, una gran oferta</div>
+        <div style={{fontWeight:800,fontSize:13,color:"#B8892A",marginTop:8}}>Cada salida, una gran oferta</div>
       </div>
-      <div style={{flex:1,background:"#fff",borderRadius:"28px 28px 0 0",padding:"28px 24px 40px",animation:"fadeIn .6s ease .1s both"}}>
-        <UserPanel key={sessionKey} onClose={()=>{}} currentCityId="mty" onLogin={(u)=>{setCurrentUser(u);setCityId(u.cityId||"mty");}} onOpenDash={()=>setDash(true)} forceOpen/>
+      <div style={{background:"#fff",borderRadius:28,margin:"0 16px",padding:"26px 22px 30px",boxShadow:"0 12px 40px rgba(184,137,42,.16)",animation:"fadeIn .6s ease .1s both"}}>
+        <AuthFlow variant="inline" session={null} detectCity={detectCity}
+          onAuthenticated={(u)=>{setCurrentUser(u);setCityId(u.cityId||"mty");}}
+          onOpenDash={()=>setDash(true)} onClose={()=>{}}/>
       </div>
       {dash&&<Dashboard restaurants={data} onSave={u=>setData(u)} onClose={()=>setDash(false)}/>}
     </div>
@@ -2451,7 +1788,10 @@ export default function App() {
         )}
       </div>
 
-      {showUser&&<UserPanel onClose={()=>setShowUser(false)} currentCityId={cityId} onOpenDash={()=>{setShowUser(false);setDash(true);}} onLogout={()=>{setCurrentUser(null);setShowUser(false);setSessionKey(k=>k+1);}}/>}
+      {showUser&&<AuthFlow variant="modal" session={currentUser} detectCity={detectCity}
+        onAuthenticated={(u)=>{setCurrentUser(u);setCityId(u.cityId||"mty");}}
+        onOpenDash={()=>{setShowUser(false);setDash(true);}}
+        onClose={()=>setShowUser(false)}/>}
       {dash&&<Dashboard restaurants={data} onSave={u=>setData(u)} onClose={()=>setDash(false)}/>}
     </div>
   );
